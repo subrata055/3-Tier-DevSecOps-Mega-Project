@@ -3,7 +3,8 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const util = require('util');
 
-const SECRET = process.env.JWT_SECRET || 'supersecret'; // ideally from .env
+const SECRET = process.env.JWT_SECRET;
+if (!SECRET) throw new Error("JWT_SECRET is required");
 
 // Promisify DB query
 const query = util.promisify(db.query).bind(db);
@@ -66,4 +67,3 @@ exports.login = async (req, res) => {
     res.status(500).json({ error: 'Login failed' });
   }
 };
-

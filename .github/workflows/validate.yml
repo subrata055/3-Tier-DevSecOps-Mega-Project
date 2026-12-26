@@ -1,0 +1,23 @@
+name: Validate
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'PyYAML>=6,<7'
+      - run: python check_routes.py
+      - run: node --check api/app.js
+      - name: Exercise isolated stack
+        run: |
+          export MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24) DB_PASSWORD=$(openssl rand -hex 24) JWT_SECRET=$(openssl rand -hex 32)
+          docker compose up -d --build
+          trap 'docker compose down -v' EXIT
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors http://localhost:3000/api/health | grep -q ready
+          curl -fsS http://localhost:3000/ > /dev/null

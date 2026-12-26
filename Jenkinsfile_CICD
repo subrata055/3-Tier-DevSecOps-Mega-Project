@@ -1,132 +1,88 @@
-
 pipeline {
     agent any
-    
-    tools {
-        nodejs 'nodejs23'
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 40, unit: 'MINUTES')
     }
-
+    parameters {
+        booleanParam(name: 'RELEASE', defaultValue: false, description: 'Publish and request sandbox approval')
+    }
     environment {
-        SCANNER_HOME = tool 'sonar-scanner'
+        REGISTRY = 'ghcr.io/subrata055/three-tier'
     }
     stages {
-        stage('Git Checkout') {
+        stage('Checkout') {
             steps {
-                git branch: 'main', url: 'https://github.com/jaiswaladi246/3-Tier-DevSecOps-Mega-Project.git'
+                git branch: 'main', url: 'https://github.com/subrata055/3-Tier-DevSecOps-Mega-Project.git'
+                script { env.TAG = sh(script: 'git rev-parse HEAD', returnStdout: true).trim() }
             }
         }
-        
-        stage('Frontend Compilation') {
+        stage('Validate and scan') {
             steps {
-                dir('client') {
-                    sh 'find . -name "*.js" -exec node --check {} +'
-                }
-            }
-        }
-        
-        stage('Backend Compilation') {
-            steps {
-                dir('api') {
-                    sh 'find . -name "*.js" -exec node --check {} +'
-                }
-            }
-        }
-        
-        stage('GitLeaks Scan') {
-            steps {
-                sh 'gitleaks detect --source ./client --exit-code 1'
-                sh 'gitleaks detect --source ./api --exit-code 1'
-            }
-        }
-        
-        stage('SonarQube Analysis') {
-            steps {
+                sh '''
+                    set -eu
+                    python3 check_routes.py
+                    gitleaks dir . --redact --exit-code 1
+                    trivy fs --exit-code 1 --severity HIGH,CRITICAL .
+                '''
                 withSonarQubeEnv('sonar') {
-                    sh ''' $SCANNER_HOME/bin/sonar-scanner -Dsonar.projectName=NodeJS-Project \
-                            -Dsonar.projectKey=NodeJS-Project '''
+                    sh 'sonar-scanner -Dsonar.projectKey=three-tier -Dsonar.sources=api,client/src'
                 }
             }
         }
-        stage('Quality Gate Check') {
+        stage('Quality gate') {
             steps {
-                timeout(time: 1, unit: 'HOURS') {
-                    waitForQualityGate abortPipeline: false, credentialsId: 'sonar-token'
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
                 }
             }
         }
-        stage('Trivy FS Scan') {
+        stage('Build and gate images') {
             steps {
-                sh 'trivy fs --format table -o fs-report.html .'
+                sh '''
+                    set -eu
+                    docker build -t "$REGISTRY/backend:$TAG" api
+                    docker build -t "$REGISTRY/frontend:$TAG" client
+                    for app in backend frontend; do
+                      trivy image --severity HIGH,CRITICAL --exit-code 1 "$REGISTRY/$app:$TAG"
+                    done
+                '''
             }
         }
-        
-        stage('Build-Tag & Push Backend Docker Image') {
+        stage('Publish') {
+            when { expression { params.RELEASE } }
             steps {
-                script {
-                    withDockerRegistry(credentialsId: 'docker-cred') {
-                        dir('api') {
-                            sh 'docker build -t adijaiswal/backend:latest .'
-                            sh 'trivy image --format table -o backend-image-report.html adijaiswal/backend:latest '
-                            sh 'docker push adijaiswal/backend:latest'
-                           
-                        }
-                    }
-                }
-            }
-        }  
-            
-        stage('Build-Tag & Push Frontend Docker Image') {
-            steps {
-                script {
-                    withDockerRegistry(credentialsId: 'docker-cred') {
-                        dir('client') {
-                            sh 'docker build -t adijaiswal/frontend:latest .'
-                            sh 'trivy image --format table -o frontend-image-report.html adijaiswal/frontend:latest '
-                            sh 'docker push adijaiswal/frontend:latest'
-                        }
-                    }
-                }
-            }
-             
-        }  
-        
-        stage('Manual Approval for Production') {
-            steps {
-                timeout(time: 1, unit: 'HOURS') {
-                    input message: 'Approve deployment to PRODUCTION?', ok: 'Deploy'
+                withDockerRegistry(credentialsId: 'ghcr-publisher', url: 'https://ghcr.io') {
+                    sh 'docker push "$REGISTRY/backend:$TAG" && docker push "$REGISTRY/frontend:$TAG"'
                 }
             }
         }
-        
-       stage('Deployment To Prod') {
+        stage('Sandbox approval') {
+            when { expression { params.RELEASE } }
+            steps { input message: "Deploy ${env.TAG} to the configured sandbox namespace prod?" }
+        }
+        stage('Rollout and smoke test') {
+            when { expression { params.RELEASE } }
             steps {
-                script {
-                    withKubeConfig(caCertificate: '', clusterName: 'devopsshack-cluster', contextName: '', credentialsId: 'k8-prod-token', namespace: 'prod', restrictKubeConfigAccess: false, serverUrl: 'https://AFC6FCFF5360B30D5E8950396E38A8C4.gr7.ap-south-1.eks.amazonaws.com') {
-                        sh 'kubectl apply -f k8s-prod/sc.yaml'
-                        sleep 20
-                        sh 'kubectl apply -f k8s-prod/mysql.yaml -n prod'
-                        sh 'kubectl apply -f k8s-prod/backend.yaml -n prod'
-                        sh 'kubectl apply -f k8s-prod/frontend.yaml -n prod'
-                        sh 'kubectl apply -f k8s-prod/ci.yaml'
-                        sh 'kubectl apply -f k8s-prod/ingress.yaml -n prod'
-                        sleep 30
-                    }
+                withCredentials([file(credentialsId: 'sandbox-kubeconfig', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        set -eu
+                        kubectl -n prod get secret mysql-secret -o name
+                        kubectl -n prod apply -f k8s-prod/mysql.yaml
+                        kubectl -n prod rollout status statefulset/mysql --timeout=240s
+                        for app in backend frontend; do
+                          sed "s/:pending-release/:$TAG/g" "k8s-prod/$app.yaml" | kubectl -n prod apply -f -
+                          kubectl -n prod rollout status deployment/"$app" --timeout=180s
+                        done
+                        kubectl -n prod port-forward svc/frontend-svc 18080:80 >/dev/null 2>&1 &
+                        pid=$!
+                        trap 'kill "$pid" || true' EXIT
+                        curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:18080/ >/dev/null
+                        curl -fsS http://127.0.0.1:18080/api/health | grep -q ready
+                    '''
                 }
             }
         }
-        
-        stage('Verify Deployment To Prod') {
-            steps {
-                script {
-                    withKubeConfig(caCertificate: '', clusterName: 'devopsshack-cluster', contextName: '', credentialsId: 'k8-prod-token', namespace: 'prod', restrictKubeConfigAccess: false, serverUrl: 'https://AFC6FCFF5360B30D5E8950396E38A8C4.gr7.ap-south-1.eks.amazonaws.com') {
-                        sh 'kubectl get pods -n prod'
-                        sleep 20
-                         sh 'kubectl get ingress -n prod'
-                        
-                    }
-                }
-            }
-        }
-            
     }
 }

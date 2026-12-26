@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 
-const SECRET = process.env.JWT_SECRET || 'secretkey';
+const SECRET = process.env.JWT_SECRET;
+if (!SECRET) throw new Error("JWT_SECRET is required");
 
 // ✅ Middleware to verify JWT token
 const verifyToken = (req, res, next) => {
@@ -27,4 +28,3 @@ const isAdmin = (req, res, next) => {
 };
 
 module.exports = { verifyToken, isAdmin };
-

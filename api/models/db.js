@@ -10,9 +10,7 @@ const db = mysql
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
-    ssl: {
-      rejectUnauthorized: false
-    }
+    ssl: process.env.DB_CA_FILE ? { ca: require("fs").readFileSync(process.env.DB_CA_FILE), rejectUnauthorized: true } : undefined
   });
 
 module.exports = db;

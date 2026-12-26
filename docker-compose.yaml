@@ -6,37 +6,39 @@ services:
     container_name: mysql
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: Aditya
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
+      MYSQL_USER: appuser
+      MYSQL_PASSWORD: ${DB_PASSWORD:?required}
       MYSQL_DATABASE: crud_app
     volumes:
       - mysql-data:/var/lib/mysql
       - ./mysql-init:/docker-entrypoint-initdb.d
-    ports:
-      - "3306:3306"
+
 
   backend:
+    networks:
+      default:
+        aliases: [backend-svc]
     build: ./api
     container_name: backend-api
     environment:
       DB_HOST: mysql
-      DB_USER: root
-      DB_PASSWORD: Aditya
+      DB_USER: appuser
+      DB_PASSWORD: ${DB_PASSWORD:?required}
       DB_NAME: crud_app
-      JWT_SECRET: devopsShackSuperSecretKey
-      RESET_ADMIN_PASS: 'true'
+      JWT_SECRET: ${JWT_SECRET:?required}
     depends_on:
       - mysql
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
 
   frontend:
     build: ./client
     container_name: frontend-react
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"
     depends_on:
       - backend
 
 volumes:
   mysql-data:
-

@@ -13,7 +13,14 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
-app.use(cors());
+app.get('/api/health', async (_req, res) => {
+  try {
+    await db.promise().query('SELECT 1');
+    res.status(200).json({ status: 'ready' });
+  } catch {
+    res.status(503).json({ status: 'unavailable' });
+  }
+});
 app.use(bodyParser.json());
 
 // Routes
@@ -44,7 +51,8 @@ const waitForDb = async (retries = 30, delay = 2000) => {
 const seedAdminUser = async () => {
   const name = process.env.ADMIN_NAME || 'Admin User';
   const email = process.env.ADMIN_EMAIL || 'admin@example.com';
-  const password = process.env.ADMIN_PASSWORD || 'admin123';
+  const password = process.env.ADMIN_PASSWORD;
+  if (!password) return;
   const role = process.env.ADMIN_ROLE || 'admin';
 
   try {
@@ -82,4 +90,3 @@ const seedAdminUser = async () => {
     process.exit(1);
   }
 })();
-

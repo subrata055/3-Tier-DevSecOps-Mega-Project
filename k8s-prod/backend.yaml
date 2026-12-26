@@ -18,19 +18,30 @@ spec:
     spec:
       containers:
         - name: backend
-          image: adijaiswal/backend:latest
+          image: ghcr.io/subrata055/three-tier/backend:pending-release
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+            periodSeconds: 5
+            timeoutSeconds: 3
           ports:
             - containerPort: 5000
           env:
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: JWT_SECRET
             - name: DB_HOST
               value: mysql
             - name: DB_USER
-              value: root
+              value: appuser
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: mysql-secret
-                  key: MYSQL_ROOT_PASSWORD
+                  key: DB_PASSWORD
             - name: DB_NAME
               valueFrom:
                 configMapKeyRef:
